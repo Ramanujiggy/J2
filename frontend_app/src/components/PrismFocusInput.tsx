@@ -14,7 +14,8 @@
 //   deepest point       → { primary: true }  (the study)
 
 import { useEffect, useRef } from 'react';
-import { PALE_YELLOW, COPPER } from '../lib/theme.ts';
+import { PALE_YELLOW, COPPER, CARD_BG } from '../lib/theme.ts';
+import { createPrismBead, type PrismBead } from '../lib/liquid-glass/prismBead.ts';
 import { vibrate } from '../lib/haptics.ts';
 import type { ChipSelection } from '../lib/selectionsToDistribution.ts';
 import type { Pillar } from '../types/api.ts';
@@ -55,6 +56,8 @@ interface Props {
 
 export default function PrismFocusInput({ selections, onChange, skin = 'etched' }: Props) {
   const svgRef = useRef<SVGSVGElement>(null);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const glassRef = useRef<HTMLCanvasElement>(null);
   const onChangeRef = useRef(onChange);
   const skinRef = useRef<PrismSkin>(skin);
   const renderRef = useRef<() => void>(() => {});
@@ -133,11 +136,16 @@ export default function PrismFocusInput({ selections, onChange, skin = 'etched' 
       return s;
     })();
 
+    // Liquid Glass prototype: the held point becomes a bead of glass (see prismBead.ts).
+    let bead: PrismBead | null = null;
+    const covered = () => (bead ? bead.covering() : -1);
+
     const SKINS: Record<PrismSkin, () => string> = {
       etched: () => {
         const vp = vpts(); let s = etchedBase; const hk = heart();
         s += '<polygon points="' + poly(vp) + '" fill="rgba(196,145,95,0.06)" stroke="' + COPPER + '" stroke-width="1.6" stroke-linejoin="round"/>';
         for (let i = 0; i < PN; i++) {
+          if (i === covered()) continue;
           const p = vp[i]!, on = lvl[i]! > 0, sz = lvl[i] === 2 ? 6 : lvl[i] === 1 ? 5 : 3.6;
           if (hk === i) s += '<rect x="' + (p.x - sz - 4.5) + '" y="' + (p.y - sz - 4.5) + '" width="' + ((sz + 4.5) * 2) + '" height="' + ((sz + 4.5) * 2) + '" fill="none" stroke="' + PALE_YELLOW + '" stroke-width="1.3" transform="rotate(45 ' + p.x + ' ' + p.y + ')"/>';
           s += '<rect x="' + (p.x - sz) + '" y="' + (p.y - sz) + '" width="' + (sz * 2) + '" height="' + (sz * 2) + '" fill="' + (on ? PALE_YELLOW : 'rgba(255,255,255,0.3)') + '" transform="rotate(45 ' + p.x + ' ' + p.y + ')"/>';
@@ -164,6 +172,7 @@ export default function PrismFocusInput({ selections, onChange, skin = 'etched' 
         }
         s += '<polygon points="' + poly(vp) + '" fill="none" stroke="' + PALE_YELLOW + '" stroke-width="1.3" stroke-linejoin="round" opacity="0.85"/>';
         for (let i = 0; i < PN; i++) {
+          if (i === covered()) continue;
           const p = vp[i]!, on = lvl[i]! > 0, r2 = lvl[i] === 2 ? 5.5 : lvl[i] === 1 ? 4.5 : 3.2;
           s += '<circle cx="' + p.x + '" cy="' + p.y + '" r="' + (r2 + 5) + '" fill="rgba(242,228,168,' + (on ? 0.18 : 0.06) + ')"/>';
           if (hk === i) s += '<circle cx="' + p.x + '" cy="' + p.y + '" r="' + (r2 + 8) + '" fill="none" stroke="' + PALE_YELLOW + '" stroke-width="1.4"/>';
@@ -173,7 +182,21 @@ export default function PrismFocusInput({ selections, onChange, skin = 'etched' 
       },
     };
 
-    const render = () => { svg.innerHTML = SKINS[skinRef.current](); };
+    let lastHeld = -1;
+    const render = () => {
+      const markup = SKINS[skinRef.current]();
+      svg.innerHTML = markup;
+      if (bead) {
+        const i = drag >= 0 ? drag : lastHeld;
+        if (i >= 0) {
+          const a = pang(i);
+          bead.sync(i, drag >= 0, cx + Math.cos(a) * R * vals[i]!, cy + Math.sin(a) * R * vals[i]!, markup);
+        }
+      }
+    };
+    if (wrapRef.current && glassRef.current) {
+      bead = createPrismBead(wrapRef.current, glassRef.current, { tint: PALE_YELLOW, surface: CARD_BG, rim: PALE_YELLOW, onCoverChange: () => render() });
+    }
     renderRef.current = render;
 
     const active = () => {
@@ -208,7 +231,7 @@ export default function PrismFocusInput({ selections, onChange, skin = 'etched' 
         if (d < bd) { bd = d; best = i; }
       }
       if (bd > 36) return;
-      drag = best; moved = false; down = p; svg.setPointerCapture(e.pointerId); e.preventDefault(); wake();
+      drag = best; lastHeld = best; moved = false; down = p; svg.setPointerCapture(e.pointerId); e.preventDefault(); wake();
     };
     const onMove = (e: PointerEvent) => {
       if (drag < 0) return;
@@ -238,6 +261,7 @@ export default function PrismFocusInput({ selections, onChange, skin = 'etched' 
     render();
 
     return () => {
+      bead?.destroy();
       svg.removeEventListener('pointerdown', onDown);
       svg.removeEventListener('pointermove', onMove);
       svg.removeEventListener('pointerup', commit);
@@ -249,6 +273,7 @@ export default function PrismFocusInput({ selections, onChange, skin = 'etched' 
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+      <div ref={wrapRef} style={{ position: 'relative', width: '100%', maxWidth: 340 }}>
       <svg
         ref={svgRef}
         width="100%"
@@ -257,6 +282,8 @@ export default function PrismFocusInput({ selections, onChange, skin = 'etched' 
         role="group"
         aria-label="Focus areas — drag a point outward or tap to step through untouched, touched, and drilled"
       />
+      <canvas ref={glassRef} aria-hidden style={{ position: 'absolute', left: 0, top: 0, width: 0, height: 0, pointerEvents: 'none' }} />
+      </div>
     </div>
   );
 }
